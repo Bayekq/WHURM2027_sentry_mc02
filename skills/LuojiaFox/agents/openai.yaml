@@ -1,0 +1,4 @@
+interface:
+  display_name: "LuojiaFox · DM-MC02"
+  short_description: "开发、构建与调试 LuojiaFox 的 DM-MC02 底盘和云台固件"
+  default_prompt: "使用 $luojiafox 检查 DM-MC02 双板配置，分别构建底盘和云台固件，并报告验证结果。"
