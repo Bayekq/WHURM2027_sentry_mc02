@@ -102,7 +102,7 @@ $luojiafox 检查两块板的 ID、串口和超时配置，解释云台如何判
 | 引脚、时钟、DMA 与外设初始化 | [CubeMX 配置](RM2027-LFTemplate/LuojiaFox_H7_Template.ioc)、[Core/Src](RM2027-LFTemplate/Core/Src) |
 | 驱动、算法、DWT 周期统计 | [1_Middleware](RM2027-LFTemplate/RM2027-LFCore/1_Middleware) |
 | BMI088、遥控器、电机、裁判系统与通信协议 | [2_Device](RM2027-LFTemplate/RM2027-LFCore/2_Device) |
-| 角色配置、共享状态、C/C++ 接口 | [3_LuojiaFox](RM2027-LFTemplate/RM2027-LFCore/3_LuojiaFox) |
+| 角色配置、共享状态、设备检测、安全状态机与 C/C++ 接口 | [3_LuojiaFox](RM2027-LFTemplate/RM2027-LFCore/3_LuojiaFox) |
 | 姿态、底盘、云台、板间通信、超级电容与 USB 任务 | [4_Application](RM2027-LFTemplate/RM2027-LFCore/4_Application) |
 
 ### 板间通信
@@ -115,6 +115,15 @@ $luojiafox 检查两块板的 ID、串口和超时配置，解释云台如何判
 收到过有效数据且包龄小于超时阈值时，才算在线。排查丢帧时按
 [串口接收、协议解析、应用验帧](skills/LuojiaFox/references/firmware.md) 的顺序检查，
 避免向 USART10 插入日志。
+
+### 底盘安全与速度规划
+
+- **安全状态机**：汇总 `Detect`、轮电机故障码、温度、CAN Bus-off、裁判、超电和双板链路，
+  统一产生底盘输出许可与降级比例。状态、恢复策略和调试方法见
+  [安全与故障状态机](RM2027-LFTemplate/RM2027-LFCore/3_LuojiaFox/Safety/README.md)。
+- **速度规划**：在 PID 前限制底盘线速度、角速度、加速度和 Jerk，并输出规划加速度供调试和
+  后续前馈使用。参数、接入和实车标定方法见
+  [底盘速度规划](RM2027-LFTemplate/RM2027-LFCore/4_Application/Chassis/velocity_planning.md)。
 
 ### 姿态和算法
 
@@ -142,7 +151,10 @@ $luojiafox 检查两块板的 ID、串口和超时配置，解释云台如何判
 
 ### 离线检查
 
-改动固件后按受影响的角色构建。改动 [采集与绘图工具](skills/LuojiaFox/references/aresplot.md)
+改动固件后按受影响的角色构建。底盘安全状态机和速度规划器另有
+[主机测试](RM2027-LFTemplate/tests)，编译与运行方法见上方各模块文档。
+
+改动 [采集与绘图工具](skills/LuojiaFox/references/aresplot.md)
 后，用 Python 3.10 或更高版本运行以下检查。绘图测试需要 `matplotlib`，未安装时会跳过。
 
 ```sh
@@ -150,5 +162,5 @@ python -B skills/LuojiaFox/scripts/aresplot_capture.py --config skills/LuojiaFox
 python -B -m unittest discover -s skills/LuojiaFox/tests -v
 ```
 
-这些测试只覆盖主机端工具，不连接实物。当前固件尚未确认支持 AresPlot 采集协议。
+上述 Python 测试只覆盖主机端工具，不连接实物。当前固件尚未确认支持 AresPlot 采集协议。
 完整的改动范围、验证方法与提交规范见 [AGENTS.md](AGENTS.md)。
