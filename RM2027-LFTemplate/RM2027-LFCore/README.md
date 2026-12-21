@@ -30,8 +30,7 @@ LFCore 内的 8 个 C 源文件已经迁移到 C++，生成的 HAL、USB 和 RTO
 `smc` → `alg_smc`，`template` → `core_template`。所有工程内引用已同步更新。
 基础数学、Force 和 LPF 头文件分别改为 `alg_basic.hpp`、`alg_force.hpp`、`alg_lpf.hpp`。
 
-迁移前的构建目录中可能留有指向 `.c` 的依赖文件，首次在其他工作副本中构建时请先清理旧产物，
-或使用独立构建目录：在 `RM2027-LFTemplate` 下执行 `make BUILD_DIR=build/cpp_migration -j4`。
+旧构建目录可能留有指向 `.c` 的依赖文件。迁移后按角色使用新的构建目录，见 [独立构建说明](../../AGENTS.md)。
 
 ## CAN 电机通用模板
 
@@ -135,9 +134,9 @@ const bool online = dial_motor.isOnline();
 默认 CAN1，反馈 ID 待填写宏，未配置时不启动任务。
 接入说明、数据过滤及底盘预算接口见 [超级电容说明](4_Application/Supercap/README.md)。
 
-## 2006 SMC 在线调参
+## 滑模控制器（SMC）
 
-调参模块、上位机工具和实测记录见独立文档 [SMC_TUNING.md](4_Application/Motor/SMC_TUNING.md)。
+控制器接口见 [alg_smc.hpp](1_Middleware/Algorithm/SMC/alg_smc.hpp)，计算逻辑见 [alg_smc.cpp](1_Middleware/Algorithm/SMC/alg_smc.cpp)。
 
 ## 矩阵与滤波
 
@@ -163,22 +162,23 @@ Team JiaoLong-SJTU / Spoon Guan 的署名和 MIT 许可证（同目录 `LICENSE`
 
 ## 性能构建与延时测量
 
-LFCore 默认使用 `-O3 -fno-math-errno`；生成的 HAL/RTOS 源码仍遵循顶层 `OPT`。
+LFCore 的 C++ 文件默认使用 `-O3 -fno-math-errno`，C 文件和生成的 HAL/RTOS 源码遵循顶层 `OPT`。
 `-fno-math-errno` 允许编译器直接使用硬件平方根，本工程的控制代码不读取数学函数的 errno。
 保留 IEEE 非有限值判断，不启用 `-Ofast` 或 `-ffast-math`。
-需要逐语句调试时，在独立目录构建：
+以下命令在 `RM2027-LFTemplate/` 下执行。示例使用底盘角色，云台请同时改用 `board-gimbal` 和独立的云台输出目录。
+常规构建会更新共享 ELF。需要逐语句调试时可降低 LFCore 的优化等级。
 
 ```sh
-make BUILD_DIR=build/debug LFCORE_OPT=-Og -j4
+make board-chassis BUILD_DIR=build/debug_chassis LFCORE_OPT=-Og -j8
 ```
 
 完整性能固件使用独立目录，HAL/RTOS 与 LFCore 均使用 `-O3`：
 
 ```sh
-make performance -j4
+make board-chassis BUILD_DIR=build/performance_chassis OPT=-O3 LFCORE_OPT=-O3 -j8
 ```
 
-结果在 `build/performance`。切换编译选项时使用独立构建目录，避免复用不同选项的旧对象文件。
+切换编译选项时使用独立构建目录，避免复用不同选项的旧对象文件。
 `-O3` 可能增大代码体积，也会改变调试时可观察的局部变量；它不意味着已经测得更低延时。
 
 当前消除的固定开销包括：
@@ -195,7 +195,7 @@ make performance -j4
 需要上板测量时构建：
 
 ```sh
-make BUILD_DIR=build/profile OPT=-O3 LFCORE_PROFILE=1 -j4
+make board-chassis BUILD_DIR=build/profile_chassis OPT=-O3 LFCORE_PROFILE=1 -j8
 ```
 
 `1_Middleware/Profiling/prf_cycle_counter.hpp` 使用 Cortex-M7 DWT 的 `CYCCNT`，
@@ -237,10 +237,10 @@ float current = solver.getOut(0);
 
 ## 验证
 
-在 `RM2027-LFTemplate` 下运行 `python tests/run_host_tests.py`。
-测试直接编译生产算法，使用 `tests/support/arm_math.h` 的主机标量替身，不要求连接硬件。
-覆盖矩阵所有权及求逆、Force 各尺寸与原标量公式的对照、全向底盘力重建、Kalman 不同维度、
-奇异矩阵、四元数静止及旋转、卡方统计量、LPF 重置、四种遥控器协议和 DMA 缓冲切换。
+共享代码改动按 [构建与验证约定](../../AGENTS.md) 分别构建底盘和云台。
+当前工程未提供统一的固件主机回归脚本。按改动选择可复现的输入，检查矩阵求逆与奇异矩阵处理、
+Force 力重建、Kalman 维度、四元数静止及旋转、LPF 重置、遥控器协议或 DMA 缓冲切换。
+LuojiaFox 采集工具的离线测试仅覆盖主机端工具。
 
 主机测试验证数值和控制流程，不测量 Cortex-M7 的 DSP 性能，也不能替代实际传感器、DMA、
 中断和电机联调。Force 的实际耗时应在目标板上用 DWT 周期计数器测量。

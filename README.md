@@ -1,69 +1,154 @@
 # WHURM2027_sentry_mc02
 
-本文仅介绍 [RM2027-LFTemplate](RM2027-LFTemplate)，基于 STM32H723、STM32 HAL、
-FreeRTOS 和 C++14 的 MC02 固件工程。当前应用包含 BMI088 姿态解算与云台电机控制，
-其余设备和业务可沿现有分层扩展。
+武汉大学 RoboMaster 哨兵的 [RM2027-LFTemplate](RM2027-LFTemplate) 固件工程。
+底盘和云台各用一块 DM-MC02（STM32H723VG），共用一套源码，按角色分别编译。
+工程使用 STM32 HAL、FreeRTOS、GNU C11 和 GNU C++14。
 
-## 框架与目录
+[构建固件](#构建固件) · [链接 Codex 技能](#链接-codex-技能) · [源码导航](#源码导航) · [开发与验证](#开发与验证)
 
-```text
-RM2027-LFTemplate/
-├─ Core/                         CubeMX 初始化、main 与 RTOS 任务创建
-├─ Drivers/、Middlewares/         HAL、CMSIS-DSP、FreeRTOS、USB 等依赖
-├─ RM2027-LFCore/
-│  ├─ 1_Middleware/
-│  │  ├─ Driver/                 CAN、UART、SPI、GPIO、Tick 驱动
-│  │  ├─ Algorithm/              基础数学、PID、SMC、LPF、Kalman、四元数、Force
-│  │  │  └─ Matrix/              固定尺寸矩阵与运行时矩阵视图
-│  │  └─ Profiling/              可选 DWT 周期统计
-│  ├─ 2_Device/                  BMI088、遥控器、电机与设备扩展
-│  ├─ 3_LuojiaFox/               任务间共享的系统状态快照及 C/C++ 接口
-│  ├─ 4_Application/             INS 姿态任务与电机控制应用
-│  └─ core_template.cpp/.hpp     新模块模板
-├─ tests/                        主机数学、协议、DMA 流程和计时器回归测试
-├─ Makefile、Core.mk             工程构建与链接规则
-└─ .clang-format、.clang-tidy     SJTU 格式化规则与代码检查配置
+## 构建固件
+
+准备 GNU Arm Embedded 工具链、GNU Make 和 POSIX shell。Windows 下可用 MSYS2，
+确保运行命令的终端能找到 `make`、`sh`、`arm-none-eabi-gcc` 和 `arm-none-eabi-g++`。
+以下命令均从仓库根目录执行。
+
+```sh
+make -C RM2027-LFTemplate board-chassis -j4
+make -C RM2027-LFTemplate board-gimbal -j4
 ```
 
-依赖方向为应用层 → 设备层 → 驱动/算法层 → HAL/CMSIS。
-`main.c` 完成外设、遥控器和电机初始化后启动调度器；INS 任务再初始化 BMI088，
-执行低通滤波和四元数 EKF，发布姿态状态。CAN 接收中断更新电机反馈，CAN 任务周期执行控制与发送。
-任务间通过 `LuojiaFox::system_state` 发布、读取状态快照；该接口使用临界区，供任务上下文调用。
+只改一块板的应用时，运行对应的一行即可。修改共享代码或板间协议后，依次运行两行。
+[Makefile](RM2027-LFTemplate/Makefile) 要求指定角色，不能在同一次调用中同时指定两个目标。
 
-## 主要模块用法
+| 固件 | `BOARD_ROLE` | 本机 ID → 对端 ID | 遥控输入 | 工程内产物目录 |
+| --- | --- | --- | --- | --- |
+| [底盘](RM2027-LFTemplate/RM2027-LFCore/3_LuojiaFox/Board_cfg/board_cfg_chassis.hpp) | 1 | 9 → 10 | 直连接收机 | `build/board_chassis/` |
+| [云台](RM2027-LFTemplate/RM2027-LFCore/3_LuojiaFox/Board_cfg/board_cfg_gimbal.hpp) | 2 | 10 → 9 | 板间转发 | `build/board_gimbal/` |
 
-- **矩阵**：包含 `mat_matrix.hpp`，用 `matrix::Matrix<行, 列>` 进行定长计算，
-  用 `matrix::View` 借用连续行优先数组。1～4 列矩阵向量乘法采用展开内核，其余复用 CMSIS-DSP。
-  矩阵逆运算需检查返回状态；视图版本会修改传入的临时矩阵。
-- **Kalman/EKF**：先调用 `kalmanFilterInit()` 或 `quaternionEkfInit()`，再周期更新。
-  初始化分配工作缓冲，更新阶段不分配堆内存；通过 `mat_status` 判断矩阵计算是否成功。
-- **Force**：初始化执行器物理参数与分配矩阵后，每周期调用
-  `setTarget()`、`setNow()`、`timCalculatePeriodElapsedCallback()`，
-  再通过 `getTorque()` / `getOut()` 获取力矩或电机控制量。需由应用显式接入控制任务。
-- **扩展业务**：设备协议放在 `2_Device`，控制流程放在 `4_Application`；
-  HAL 回调和生成代码调用的入口保持 C 链接，复用已有驱动、数学和矩阵接口。
+**调试时选对应角色目录里的 ELF。** 两个目录都生成 `LuojiaFox_H7_Template` 的
+`.elf`、`.hex`、`.bin` 和 `.map` 文件。[Core.mk](RM2027-LFTemplate/Core.mk)
+还会把最后一次成功构建的 ELF 复制到 `build/LuojiaFox_H7_Template.elf`。
+按上面的顺序执行后，共享 ELF 对应云台。要保留原调试文件，可用 [独立构建命令](AGENTS.md#按改动验证)。
 
-矩阵模块改编自 SJTU 交龙战队的矩阵/向量库，保留 [MIT 许可证](RM2027-LFTemplate/RM2027-LFCore/1_Middleware/Algorithm/Matrix/LICENSE)。
-接口细节与性能说明见 [LFCore 文档](RM2027-LFTemplate/RM2027-LFCore/README.md)。
+构建命令只生成文件。上板前核对角色、镜像、探针序列号和动力电状态。
+接线时先看 [DM-MC02 接口表](skills/LuojiaFox/references/dm-mc02-wiring.md)，
+手册中部分串口的引脚表与原理图有差异。
 
-## 构建、验证与规范
+## 链接 Codex 技能
 
-准备 GNU Arm Embedded 工具链和 GNU Make；主机测试另需 Python 3 与支持 C++14 的 `g++`。
-从仓库根目录执行：
+[LuojiaFox](skills/LuojiaFox/SKILL.md) 帮助定位固件代码、核对双板配置、分析姿态与通信问题。
+使用 Codex 的队员可把整个 `skills/LuojiaFox` 目录链接到[个人技能目录](https://developers.openai.com/codex/skills/)。
+这样更新仓库后，技能说明、脚本和参考资料也会一起更新。编译固件无需安装技能。
+
+在**运行 Codex 的环境**中选一种方式执行。若目标已存在，先检查它指向哪份工作区，避免覆盖已有技能。
+
+### Windows PowerShell
+
+本地磁盘使用目录联接（Junction）。最后一行应显示仓库内的技能目录。
 
 ```powershell
-cd RM2027-LFTemplate
-make -j4                         # 默认构建，产物位于 build/
-make performance -j4             # 全工程 -O3，产物位于 build/performance/
-python tests/run_host_tests.py    # 主机回归测试，无需连接硬件
+$source = (Resolve-Path -LiteralPath '.\skills\LuojiaFox' -ErrorAction Stop).Path
+$skillsDir = Join-Path $HOME '.agents\skills'
+$link = Join-Path $skillsDir 'luojiafox'
+
+New-Item -ItemType Directory -Path $skillsDir -Force | Out-Null
+if (-not (Test-Path -LiteralPath $link)) {
+    New-Item -ItemType Junction -Path $link -Target $source -ErrorAction Stop | Out-Null
+}
+Get-Item -LiteralPath $link | Select-Object FullName, LinkType, Target
 ```
 
-固件产物名为 `LuojiaFox_H7_Template.elf/.hex/.bin`。LFCore 默认使用 `-O3 -fno-math-errno`，
-保留 NaN 判断；调试可在独立目录构建 `make BUILD_DIR=build/debug LFCORE_OPT=-Og -j4`。
-板上测时使用 `LFCORE_PROFILE=1` 的独立构建，查看 DWT 的平均/最大周期统计；
-默认关闭统计，实际延时收益需结合中断负载和 Cache 在板上测量。
+### Linux、macOS 或 WSL
 
-源文件采用 `xxx_xxx.cpp`，C++ 头文件采用 `.hpp`；函数使用小驼峰，变量/成员使用下划线，
-类型使用大驼峰，宏和全局常量全大写。`SJTU.clang-format` 的内容已替换工程 `.clang-format`，
-按标准文件名自动发现；命令行格式化使用 `clang-format --style=file -i <源文件>`。
-`.clang-tidy` 负责命名与代码检查，完整规范见 [团队命名约定](RM2027-LFTemplate/style-team-main/advice.md)。
+在 WSL 内运行 Codex 时，使用该 Linux 用户的主目录。
+
+```sh
+source_dir="$PWD/skills/LuojiaFox"
+skills_dir="$HOME/.agents/skills"
+link="$skills_dir/luojiafox"
+
+if [ -f "$source_dir/SKILL.md" ]; then
+    mkdir -p "$skills_dir"
+    if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+        ln -s "$source_dir" "$link"
+    fi
+    ls -ld "$link"
+else
+    echo "请在仓库根目录执行" >&2
+fi
+```
+
+### 验证与使用
+
+在本仓库打开 Codex CLI 或 IDE 扩展，输入 `/skills` 或键入 `$`，查找 `luojiafox`。
+目录名是 `LuojiaFox`，调用名取自 `SKILL.md` 的 `name` 字段。可在 Codex 对话中试用以下提示。
+
+```text
+$luojiafox 检查两块板的 ID、串口和超时配置，解释云台如何判断底盘在线。只读源码，不连接硬件。
+```
+
+默认用中文逐步解释。说“专家模式”可切换为精简诊断，说“新手模式”可切回。
+两种模式都遵守 [硬件操作边界](AGENTS.md#硬件操作边界)。
+如果技能未出现，先检查链接下能否读取 `SKILL.md`，再重启 Codex。移动仓库后需要核对链接目标。
+
+## 源码导航
+
+从 [main.c](RM2027-LFTemplate/Core/Src/main.c) 查看外设初始化顺序，
+从 [freertos.c](RM2027-LFTemplate/Core/Src/freertos.c) 查任务入口和优先级。
+业务源码集中在 [RM2027-LFCore](RM2027-LFTemplate/RM2027-LFCore)。
+
+| 要查什么 | 从哪里开始 |
+| --- | --- |
+| 引脚、时钟、DMA 与外设初始化 | [CubeMX 配置](RM2027-LFTemplate/LuojiaFox_H7_Template.ioc)、[Core/Src](RM2027-LFTemplate/Core/Src) |
+| 驱动、算法、DWT 周期统计 | [1_Middleware](RM2027-LFTemplate/RM2027-LFCore/1_Middleware) |
+| BMI088、遥控器、电机、裁判系统与通信协议 | [2_Device](RM2027-LFTemplate/RM2027-LFCore/2_Device) |
+| 角色配置、共享状态、C/C++ 接口 | [3_LuojiaFox](RM2027-LFTemplate/RM2027-LFCore/3_LuojiaFox) |
+| 姿态、底盘、云台、板间通信、超级电容与 USB 任务 | [4_Application](RM2027-LFTemplate/RM2027-LFCore/4_Application) |
+
+### 板间通信
+
+[BoardLink_Task](RM2027-LFTemplate/RM2027-LFCore/4_Application/Board_link/app_board_link.cpp)
+通过 USART10（115200、8N1）交换状态。[协议头文件](RM2027-LFTemplate/RM2027-LFCore/4_Application/Board_link/app_board_link.hpp)
+定义载荷版本、2 ms 轮询间隔与 10 ms 发送间隔。两端当前都以 200 ms 为超时阈值。
+
+**能读到上次的快照，不代表对端仍在线。** 判断在线状态要检查 `isPeerOnline(now_ms)`。
+收到过有效数据且包龄小于超时阈值时，才算在线。排查丢帧时按
+[串口接收、协议解析、应用验帧](skills/LuojiaFox/references/firmware.md) 的顺序检查，
+避免向 USART10 插入日志。
+
+### 姿态和算法
+
+- [INS_Task](RM2027-LFTemplate/RM2027-LFCore/4_Application/INS/app_ins.cpp) 初始化 BMI088。
+  `INS_USE_MAHONY` 默认值为 0，使用四元数 EKF。设为 1 时进入 Mahony 分支。
+  任务间通过 `LuojiaFox::system_state` 交换状态快照，该接口使用任务临界区。
+- 矩阵运算用 `matrix::Matrix` 管理定长数据，或用 `matrix::View` 借用连续行优先数组。
+  求逆后检查返回状态，视图版本会修改传入的临时矩阵。矩阵模块改编自 SJTU 交龙战队的矩阵库，
+  保留 [MIT 许可证](RM2027-LFTemplate/RM2027-LFCore/1_Middleware/Algorithm/Matrix/LICENSE)。
+- Kalman 和 EKF 在初始化时分配工作缓冲，周期更新时检查 `mat_status`。
+  Force 分配器需由应用显式接入控制周期。接口示例、性能构建和 DWT 测时见 [LFCore 文档](RM2027-LFTemplate/RM2027-LFCore/README.md)。
+
+## 开发与验证
+
+### 让代码便于队友阅读
+
+- 按职责放置代码。设备层负责收发和协议解析，应用层决定数据过期后如何处理。
+  新模块可参考 [core_template.hpp](RM2027-LFTemplate/RM2027-LFCore/core_template.hpp)。
+- 用名字说明含义和单位，如 `last_rx_ms`、`imu_yaw_deg`。复杂判断拆成有含义的步骤，
+  把协议常量和时间阈值集中定义。注释解释设计原因、单位转换、并发约束和异常处理。
+- 新增 C++ 文件使用 `lower_case.cpp` 和 `.hpp`，函数使用小驼峰，类型使用大驼峰。
+  保留 HAL 回调、中断和 C 调用入口的原有签名与链接方式。仅格式化本次修改的代码，
+  遵循 [.clang-format](RM2027-LFTemplate/.clang-format)、[.clang-tidy](RM2027-LFTemplate/.clang-tidy)
+  与 [团队命名约定](RM2027-LFTemplate/style-team-main/advice.md)。
+
+### 离线检查
+
+改动固件后按受影响的角色构建。改动 [采集与绘图工具](skills/LuojiaFox/references/aresplot.md)
+后，用 Python 3.10 或更高版本运行以下检查。绘图测试需要 `matplotlib`，未安装时会跳过。
+
+```sh
+python -B skills/LuojiaFox/scripts/aresplot_capture.py --config skills/LuojiaFox/references/aresplot-capture-example.json --check-config
+python -B -m unittest discover -s skills/LuojiaFox/tests -v
+```
+
+这些测试只覆盖主机端工具，不连接实物。当前固件尚未确认支持 AresPlot 采集协议。
+完整的改动范围、验证方法与提交规范见 [AGENTS.md](AGENTS.md)。
